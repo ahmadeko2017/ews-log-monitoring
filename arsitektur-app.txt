@@ -1,0 +1,145 @@
+EWS LOG MONITORING – ARSITEKTUR APLIKASI
+=======================================
+
+1. Tujuan Utama
+----------------
+Aplikasi ini berfungsi sebagai Early Warning System (EWS) sederhana yang memantau log aplikasi
+yang disimpan di Elasticsearch kemudian mengevaluasi beberapa rule untuk mendeteksi kondisi
+anomali atau kejadian penting, misalnya:
+- Error rate HTTP 5xx yang meningkat
+- Login gagal berulang dari akun/IP tertentu
+- Transaksi bernominal tinggi di atas threshold
+
+2. Komponen Utama
+------------------
+
+(a) Elasticsearch
+    - Menyimpan log aplikasi dalam index, misal: "logs-*".
+    - Menyediakan API search berbasis HTTP/REST yang diakses oleh aplikasi Python.
+
+(b) Aplikasi Python (ews-log-monitoring)
+    - Modul utama yang mengambil data log, mengevaluasi rule, dan mengirim notifikasi.
+
+    Struktur modul:
+    - src/config.py
+      * Membaca konfigurasi dari file YAML (config/settings.yml) dan environment (.env)
+      * Menghasilkan objek konfigurasi terstruktur (dataclass) untuk:
+        - ElasticsearchConfig
+        - RuleThresholdConfig
+        - AppConfig
+
+    - src/elasticsearch_client.py
+      * Membangun koneksi ke Elasticsearch menggunakan pustaka "elasticsearch".
+      * Menyusun query range berdasarkan window waktu (lookback_minutes).
+      * Mengambil dan mengembalikan list dokumen log (list of dict).
+
+    - src/rules/
+      * base_rule.py
+        - Mendefinisikan abstraksi BaseRule dan RuleResult.
+        - Setiap rule konkret harus mengimplementasikan method evaluate(logs).
+      * error_rate_rule.py
+        - Menghitung proporsi log dengan status 5xx terhadap total log.
+        - Memicu alert jika error rate >= threshold.
+      * login_failure_rule.py
+        - Menghitung jumlah login gagal per kombinasi username@client_ip.
+        - Memicu alert jika count >= threshold.
+      * high_value_tx_rule.py
+        - Mencari event transaksi dengan field "amount" >= threshold.
+        - Memicu alert jika terdapat 1 atau lebih transaksi tinggi.
+
+    - src/notifier/
+      * base_notifier.py
+        - Mendefinisikan interface BaseNotifier (metode send(message)).
+      * console_notifier.py
+        - Implementasi sederhana yang hanya mencetak pesan alert ke stdout.
+      * telegram_notifier.py
+        - Mengirim alert ke chat Telegram menggunakan Bot API.
+        - Token/chat ID diambil dari .env (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID).
+        - Parse mode opsional (Markdown/HTML).
+
+    - src/main.py
+      * Titik masuk aplikasi (entry point).
+      * Langkah utama:
+        1. Memuat konfigurasi (load_settings).
+        2. Membuat instance ElasticsearchClient.
+        3. Mengambil log dari Elasticsearch (window waktu tertentu).
+        4. Menyiapkan daftar rule (ErrorRateRule, LoginFailureRule, HighValueTransactionRule).
+        5. Menjalankan evaluate() untuk setiap rule terhadap kumpulan log.
+        6. Jika rule terpicu, mengirim pesan alert via notifier.
+
+3. Alur Data
+------------
+
+1) Sumber log (aplikasi bisnis, API gateway, dsb.) mengirim log ke Elasticsearch.
+2) Aplikasi EWS dijalankan secara periodik (mis. tiap 5 menit):
+   - src/elasticsearch_client.py membuat query range berdasarkan lookback_minutes.
+   - Elasticsearch mengembalikan dokumen log yang sesuai.
+3) Kumpulan log tersebut dikirim ke setiap rule di folder src/rules/:
+   - ErrorRateRule menghitung porsi log 5xx.
+   - LoginFailureRule mengelompokkan event LOGIN_FAILED.
+   - HighValueTransactionRule mencari transaksi bernominal tinggi.
+4) Setiap rule menghasilkan RuleResult (triggered / tidak, dan pesan).
+5) Jika RuleResult.triggered = True, pesan dikirim ke notifier:
+   - ConsoleNotifier -> mencetak "[ALERT] <pesan>" ke stdout.
+   - TelegramNotifier -> mengirim pesan ke chat telegram sesuai konfigurasi.
+6) Ke depannya, notifier dapat mengirim pesan ke:
+   - Telegram bot
+   - Email
+   - Slack / Microsoft Teams
+   - Sistem tiket (Jira, ServiceNow, dsb.)
+
+4. Deployment & Infrastruktur Pendukung
+--------------------------------------
+
+a) Dockerfile
+   - Membangun image Python 3.11-slim.
+   - Menginstal requirements dari requirements.txt.
+   - Menyalin seluruh source code ke /app.
+   - Menjalankan modul src.main sebagai entry point container.
+
+b) docker-compose.yml
+   - Mendefinisikan dua service utama:
+     1. elasticsearch
+        * Image: docker.elastic.co/elasticsearch/elasticsearch:7.17.20
+        * Mode single-node untuk memudahkan pengujian.
+        * Mengekspos port 9200 ke host.
+     2. app
+        * Membangun image dari Dockerfile di repo ini.
+        * Menggunakan .env untuk konfigurasi ES_URL, username, password.
+        * Berkomunikasi dengan service elasticsearch melalui jaringan internal docker (ews-net).
+
+c) Jenkinsfile
+   - Contoh pipeline deklaratif untuk CI/CD:
+     1. Checkout source dari SCM.
+     2. Mempersiapkan virtual environment Python dan menginstal dependencies.
+     3. Menjalankan static check `python -m compileall src`.
+     4. Membangun image docker `ews-log-monitoring:latest`.
+     5. Mengarsipkan file arsitektur-app.txt sebagai artefak build.
+
+5. Pertimbangan Desain
+-----------------------
+
+- Modularitas:
+  * Rules dan Notifier dipisahkan dalam modul berbeda agar mudah diperluas.
+  * Konfigurasi dipisah dalam file YAML dan .env agar dapat disesuaikan tanpa mengubah kode.
+
+- Keterbacaan:
+  * Menggunakan dataclass untuk konfigurasi agar field-field penting dapat ditelusuri dengan jelas.
+  * Struktur folder src/ mengikuti pola "config", "client", "rules", "notifier".
+
+- Portabilitas:
+  * Dockerfile dan docker-compose memungkinkan project ini dijalankan di berbagai environment
+    (laptop, server, VM, dsb.) tanpa bergantung pada instalasi lokal Elasticsearch.
+
+6. Rekomendasi Pengembangan Lanjutan
+------------------------------------
+
+1) Menambahkan mekanisme penjadwalan bawaan (mis. loop dengan sleep atau integrasi dengan scheduler eksternal).
+2) Menyimpan hasil alert ke index terpisah di Elasticsearch untuk analisis historis.
+3) Menambahkan endpoint HTTP sederhana (mis. dengan FastAPI) untuk:
+   - Health check
+   - Melihat status terakhir rule (kapan terakhir terpicu).
+4) Mengintegrasikan Prometheus exporter untuk mengukur metrik internal aplikasi EWS:
+   - Jumlah log yang diproses per interval.
+   - Jumlah alert yang dikirim per rule.
+   - Waktu respon query ke Elasticsearch.

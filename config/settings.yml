@@ -1,0 +1,17 @@
+environment: "dev"
+
+elasticsearch:
+  url: "http://elasticsearch:9200"
+  index_pattern: "logs-*"
+  lookback_minutes: 5
+
+rules:
+  error_rate_threshold: 0.05
+  login_failure_threshold: 5
+  high_value_amount: 100000000.0
+
+notifier:
+  channels:
+    - console
+    - telegram
+  telegram_parse_mode: "Markdown"

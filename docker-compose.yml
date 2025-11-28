@@ -1,0 +1,29 @@
+version: "3.9"
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:7.17.20
+    container_name: ews-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    ports:
+      - "9200:9200"
+    networks:
+      - ews-net
+
+  app:
+    build: .
+    container_name: ews-log-monitoring-app
+    env_file:
+      - .env
+    environment:
+      - ES_URL=${ES_URL:-http://elasticsearch:9200}
+    depends_on:
+      - elasticsearch
+    networks:
+      - ews-net
+
+networks:
+  ews-net:
+    driver: bridge
